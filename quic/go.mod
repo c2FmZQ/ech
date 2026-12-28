@@ -3,7 +3,7 @@ module github.com/c2FmZQ/ech/quic
 go 1.26.0
 
 require (
-	github.com/c2FmZQ/ech v0.4.4
+	github.com/c2FmZQ/ech v0.4.5
 	github.com/quic-go/quic-go v0.64.1
 )
 
