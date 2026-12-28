@@ -331,6 +331,10 @@ func (d *Dialer[T]) Dial(ctx context.Context, network, addr string, tc *tls.Conf
 			return conn, nil
 		case err, ok := <-errChan:
 			if !ok {
+				// The attempts also end when the context is canceled.
+				if err := ctx.Err(); err != nil {
+					return nilConn, err
+				}
 				if len(errs) == 0 {
 					return nilConn, errors.New("no address")
 				}

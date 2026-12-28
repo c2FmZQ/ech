@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -506,6 +507,40 @@ func TestDialerNextAttemptAfterFailure(t *testing.T) {
 			}
 			if d := time.Since(start); d != 0 {
 				t.Fatalf("Dial() took %s, want no delay", d)
+			}
+		})
+	}
+}
+
+// TestDialerContextCanceled verifies that Dial returns the context's error when
+// the context is canceled, even when all the connection attempts have already
+// ended by the time Dial notices.
+func TestDialerContextCanceled(t *testing.T) {
+	// With a single P, the goroutines started by Dial usually all exit after
+	// the cancelation and before Dial itself gets to run again.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	const delay = 5 * time.Millisecond
+	for range 1000 {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			dialer := &Dialer[*fakeCloserConn]{
+				Resolver:         InsecureGoResolver(),
+				MaxConcurrency:   1,
+				ConcurrencyDelay: delay,
+				DialFunc: func(_ context.Context, _, addr string, _ *tls.Config) (*fakeCloserConn, error) {
+					if addr == "127.0.0.1:443" {
+						// Let the next target become ready.
+						time.Sleep(2 * delay)
+					} else {
+						cancel()
+					}
+					return nil, errors.New("refused")
+				},
+			}
+			if _, err := dialer.Dial(ctx, "tcp", "127.0.0.1:443,127.0.0.2:443", nil); !errors.Is(err, context.Canceled) {
+				t.Fatalf("Dial() = %v, want %v", err, context.Canceled)
 			}
 		})
 	}
