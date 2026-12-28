@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/c2FmZQ/ech/dns"
@@ -440,4 +442,71 @@ func TestDialerStopsAndClosesLosingConns(t *testing.T) {
 			t.Errorf("dialed = %d, want 2", got)
 		}
 	})
+}
+
+// TestDialerNoAttemptAfterSuccess verifies that, with MaxConcurrency 1, no other
+// address is tried after a connection attempt has succeeded, even when that
+// attempt took longer than ConcurrencyDelay.
+func TestDialerNoAttemptAfterSuccess(t *testing.T) {
+	const delay = 5 * time.Millisecond
+	for _, tc := range []struct {
+		name     string
+		duration time.Duration
+	}{
+		{"next target already waiting", 4 * delay},
+		{"next target ready at the same time", delay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 1000 {
+				synctest.Test(t, func(t *testing.T) {
+					var extra atomic.Int32
+					dialer := &Dialer[*fakeCloserConn]{
+						Resolver:         InsecureGoResolver(),
+						MaxConcurrency:   1,
+						ConcurrencyDelay: delay,
+						DialFunc: func(_ context.Context, _, addr string, _ *tls.Config) (*fakeCloserConn, error) {
+							if addr != "127.0.0.1:443" {
+								extra.Add(1)
+								return nil, errors.New("unexpected attempt")
+							}
+							time.Sleep(tc.duration)
+							return &fakeCloserConn{}, nil
+						},
+					}
+					if _, err := dialer.Dial(t.Context(), "tcp", "127.0.0.1:443,127.0.0.2:443", nil); err != nil {
+						t.Fatalf("Dial() = %v", err)
+					}
+					synctest.Wait()
+					if n := extra.Load(); n != 0 {
+						t.Fatalf("got %d attempts after success, want 0", n)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestDialerNextAttemptAfterFailure verifies that the next address is tried
+// immediately after a failed attempt, without waiting for ConcurrencyDelay.
+func TestDialerNextAttemptAfterFailure(t *testing.T) {
+	for range 1000 {
+		synctest.Test(t, func(t *testing.T) {
+			dialer := &Dialer[*fakeCloserConn]{
+				Resolver: InsecureGoResolver(),
+				DialFunc: func(_ context.Context, _, addr string, _ *tls.Config) (*fakeCloserConn, error) {
+					if addr != "127.0.0.3:443" {
+						return nil, errors.New("refused")
+					}
+					return &fakeCloserConn{}, nil
+				},
+			}
+			start := time.Now()
+			if _, err := dialer.Dial(t.Context(), "tcp", "127.0.0.1:443,127.0.0.2:443,127.0.0.3:443", nil); err != nil {
+				t.Fatalf("Dial() = %v", err)
+			}
+			if d := time.Since(start); d != 0 {
+				t.Fatalf("Dial() took %s, want no delay", d)
+			}
+		})
+	}
 }

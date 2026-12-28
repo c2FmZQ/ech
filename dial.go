@@ -189,7 +189,9 @@ func (d *Dialer[T]) Dial(ctx context.Context, network, addr string, tc *tls.Conf
 	targetChan := make(chan dialTarget)
 	connChan := make(chan T)
 	errChan := make(chan error)
-	wakeChan := make(chan struct{})
+	// wakeChan has a buffer of 1 so that a wake-up isn't lost when the target
+	// goroutine isn't waiting for it yet.
+	wakeChan := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -215,6 +217,9 @@ func (d *Dialer[T]) Dial(ctx context.Context, network, addr string, tc *tls.Conf
 				}
 			}
 		case connChan <- conn:
+			// Dial is about to return conn. Cancel the context now so
+			// that no other connection attempt is started.
+			cancel()
 		}
 	}
 	wake := func() {
@@ -260,6 +265,9 @@ func (d *Dialer[T]) Dial(ctx context.Context, network, addr string, tc *tls.Conf
 		go func() {
 			defer wg.Done()
 			for target := range targetChan {
+				if ctx.Err() != nil {
+					return
+				}
 				if target.err != nil {
 					sendErr(target.err)
 					continue
